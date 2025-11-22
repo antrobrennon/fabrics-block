@@ -1,0 +1,16 @@
+{
+  "name": "credential-system",
+  "version": "1.0.0",
+  "description": "Credential Management System for Assessment Agencies, Awarding Bodies, and Verifiers",
+  "main": "index.js",
+  "scripts": {
+    "start": "fabric-chaincode-node start"
+  },
+  "engineStrict": true,
+  "author": "Credential Network",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "fabric-contract-api": "^2.5.2",
+    "fabric-shim": "^2.5.2"
+  }
+}

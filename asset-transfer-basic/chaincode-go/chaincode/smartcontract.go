@@ -2,193 +2,262 @@ package chaincode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/hyperledger/fabric-contract-api-go/v2/contractapi"
 )
 
-// SmartContract provides functions for managing an Asset
+// -----------------------------------------------------------------------------
+//  DATA MODEL
+// -----------------------------------------------------------------------------
+
+type Document struct {
+	DocumentID  string `json:"documentId"`
+	StudentHash string `json:"studentHash"`
+	DocHash     string `json:"docHash"`
+	CID         string `json:"cid"`
+	Type        string `json:"type"`
+	IssuerOrg   string `json:"issuerOrg"`
+	VerifierOrg string `json:"verifierOrg"`
+	Status      string `json:"status"`
+	CreatedAt   string `json:"createdAt"`
+	VerifiedAt  string `json:"verifiedAt"`
+	Remarks     string `json:"remarks"`
+}
+
+// -----------------------------------------------------------------------------
+//  SMART CONTRACT
+// -----------------------------------------------------------------------------
+
 type SmartContract struct {
 	contractapi.Contract
 }
 
-// Asset describes basic details of what makes up a simple asset
-// Insert struct field in alphabetic order => to achieve determinism across languages
-// golang keeps the order when marshal to json but doesn't order automatically
-type Asset struct {
-	AppraisedValue int    `json:"AppraisedValue"`
-	Color          string `json:"Color"`
-	ID             string `json:"ID"`
-	Owner          string `json:"Owner"`
-	Size           int    `json:"Size"`
+// -----------------------------------------------------------------------------
+//  HELPERS
+// -----------------------------------------------------------------------------
+
+func (s *SmartContract) getTimestamp(ctx contractapi.TransactionContextInterface) (string, error) {
+	ts, err := ctx.GetStub().GetTxTimestamp()
+	if err != nil {
+		return "", err
+	}
+	t := time.Unix(ts.Seconds, int64(ts.Nanos)).UTC()
+	return t.Format(time.RFC3339), nil
 }
 
-// InitLedger adds a base set of assets to the ledger
-func (s *SmartContract) InitLedger(ctx contractapi.TransactionContextInterface) error {
-	assets := []Asset{
-		{ID: "asset1", Color: "blue", Size: 5, Owner: "Tomoko", AppraisedValue: 300},
-		{ID: "asset2", Color: "red", Size: 5, Owner: "Brad", AppraisedValue: 400},
-		{ID: "asset3", Color: "green", Size: 10, Owner: "Jin Soo", AppraisedValue: 500},
-		{ID: "asset4", Color: "yellow", Size: 10, Owner: "Max", AppraisedValue: 600},
-		{ID: "asset5", Color: "black", Size: 15, Owner: "Adriana", AppraisedValue: 700},
-		{ID: "asset6", Color: "white", Size: 15, Owner: "Michel", AppraisedValue: 800},
+func (s *SmartContract) getStateKey(id string) string {
+	return "doc:" + id
+}
+
+func (s *SmartContract) getMSP(ctx contractapi.TransactionContextInterface) (string, error) {
+	id, err := ctx.GetClientIdentity().GetMSPID()
+	if err != nil {
+		return "", errors.New("failed to read MSPID")
+	}
+	return id, nil
+}
+
+// -----------------------------------------------------------------------------
+//  ISSUE DOCUMENT (Org1MSP ONLY)
+// -----------------------------------------------------------------------------
+
+func (s *SmartContract) IssueDocument(
+	ctx contractapi.TransactionContextInterface,
+	documentID string,
+	studentHash string,
+	cid string,
+	docHash string,
+	docType string,
+	metadata string,
+) error {
+
+	msp, _ := s.getMSP(ctx)
+	if msp != "Org1MSP" {
+		return fmt.Errorf("permission denied: only Org1MSP can issue, got %s", msp)
 	}
 
-	for _, asset := range assets {
-		assetJSON, err := json.Marshal(asset)
-		if err != nil {
-			return err
-		}
-
-		err = ctx.GetStub().PutState(asset.ID, assetJSON)
-		if err != nil {
-			return fmt.Errorf("failed to put to world state. %v", err)
-		}
+	if studentHash == "" || docHash == "" || cid == "" || documentID == "" {
+		return errors.New("missing required fields")
 	}
+
+	key := s.getStateKey(documentID)
+
+	existing, err := ctx.GetStub().GetState(key)
+	if err != nil {
+		return err
+	}
+	if existing != nil {
+		return fmt.Errorf("document %s already exists", documentID)
+	}
+
+	ts, _ := s.getTimestamp(ctx)
+
+	doc := Document{
+		DocumentID:  documentID,
+		StudentHash: studentHash,
+		CID:         cid,
+		DocHash:     docHash,
+		Type:        docType,
+		Status:      "pending",
+		IssuerOrg:   "Org1MSP",
+		VerifierOrg: "",
+		CreatedAt:   ts,
+		VerifiedAt:  "",
+		Remarks:     metadata,
+	}
+
+	data, _ := json.Marshal(doc)
+	ctx.GetStub().PutState(key, data)
 
 	return nil
 }
 
-// CreateAsset issues a new asset to the world state with given details.
-func (s *SmartContract) CreateAsset(ctx contractapi.TransactionContextInterface, id string, color string, size int, owner string, appraisedValue int) error {
-	exists, err := s.AssetExists(ctx, id)
+// -----------------------------------------------------------------------------
+//  VERIFY DOCUMENT (Org2MSP ONLY)
+// -----------------------------------------------------------------------------
+
+func (s *SmartContract) VerifyDocument(
+	ctx contractapi.TransactionContextInterface,
+	documentID string,
+	remarks string,
+) error {
+
+	msp, _ := s.getMSP(ctx)
+	if msp != "Org2MSP" {
+		return fmt.Errorf("permission denied: only Org2MSP can verify, got %s", msp)
+	}
+
+	key := s.getStateKey(documentID)
+	data, err := ctx.GetStub().GetState(key)
+
 	if err != nil {
 		return err
 	}
-	if exists {
-		return fmt.Errorf("the asset %s already exists", id)
+	if data == nil {
+		return fmt.Errorf("document %s not found", documentID)
 	}
 
-	asset := Asset{
-		ID:             id,
-		Color:          color,
-		Size:           size,
-		Owner:          owner,
-		AppraisedValue: appraisedValue,
-	}
-	assetJSON, err := json.Marshal(asset)
-	if err != nil {
-		return err
+	var doc Document
+	json.Unmarshal(data, &doc)
+
+	if doc.Status != "pending" {
+		return fmt.Errorf("cannot verify document in state: %s", doc.Status)
 	}
 
-	return ctx.GetStub().PutState(id, assetJSON)
+	ts, _ := s.getTimestamp(ctx)
+
+	doc.Status = "verified"
+	doc.VerifierOrg = "Org2MSP"
+	doc.VerifiedAt = ts
+	doc.Remarks = remarks
+
+	newData, _ := json.Marshal(doc)
+	return ctx.GetStub().PutState(key, newData)
 }
 
-// ReadAsset returns the asset stored in the world state with given id.
-func (s *SmartContract) ReadAsset(ctx contractapi.TransactionContextInterface, id string) (*Asset, error) {
-	assetJSON, err := ctx.GetStub().GetState(id)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read from world state: %v", err)
-	}
-	if assetJSON == nil {
-		return nil, fmt.Errorf("the asset %s does not exist", id)
+// -----------------------------------------------------------------------------
+//  REVOKE DOCUMENT (Org2MSP ONLY)
+// -----------------------------------------------------------------------------
+
+func (s *SmartContract) RevokeDocument(
+	ctx contractapi.TransactionContextInterface,
+	documentID string,
+	reason string,
+) error {
+
+	msp, _ := s.getMSP(ctx)
+	if msp != "Org2MSP" {
+		return fmt.Errorf("permission denied: only Org2MSP can revoke, got %s", msp)
 	}
 
-	var asset Asset
-	err = json.Unmarshal(assetJSON, &asset)
+	key := s.getStateKey(documentID)
+	data, err := ctx.GetStub().GetState(key)
+
+	if err != nil {
+		return err
+	}
+	if data == nil {
+		return fmt.Errorf("document %s not found", documentID)
+	}
+
+	var doc Document
+	json.Unmarshal(data, &doc)
+
+	if doc.Status == "revoked" {
+		return fmt.Errorf("document %s already revoked", documentID)
+	}
+
+	doc.Status = "revoked"
+	doc.Remarks = reason
+
+	newData, _ := json.Marshal(doc)
+	return ctx.GetStub().PutState(key, newData)
+}
+
+// -----------------------------------------------------------------------------
+//  GET DOCUMENT
+// -----------------------------------------------------------------------------
+
+func (s *SmartContract) GetDocument(
+	ctx contractapi.TransactionContextInterface,
+	documentID string,
+) (*Document, error) {
+
+	key := s.getStateKey(documentID)
+	data, err := ctx.GetStub().GetState(key)
+
 	if err != nil {
 		return nil, err
 	}
+	if data == nil {
+		return nil, fmt.Errorf("document %s not found", documentID)
+	}
 
-	return &asset, nil
+	var doc Document
+	json.Unmarshal(data, &doc)
+
+	return &doc, nil
 }
 
-// UpdateAsset updates an existing asset in the world state with provided parameters.
-func (s *SmartContract) UpdateAsset(ctx contractapi.TransactionContextInterface, id string, color string, size int, owner string, appraisedValue int) error {
-	exists, err := s.AssetExists(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return fmt.Errorf("the asset %s does not exist", id)
-	}
+// -----------------------------------------------------------------------------
+//  LIST ALL DOCUMENTS
+// -----------------------------------------------------------------------------
 
-	// overwriting original asset with new asset
-	asset := Asset{
-		ID:             id,
-		Color:          color,
-		Size:           size,
-		Owner:          owner,
-		AppraisedValue: appraisedValue,
-	}
-	assetJSON, err := json.Marshal(asset)
-	if err != nil {
-		return err
-	}
+func (s *SmartContract) GetAllDocuments(ctx contractapi.TransactionContextInterface) ([]*Document, error) {
 
-	return ctx.GetStub().PutState(id, assetJSON)
-}
-
-// DeleteAsset deletes an given asset from the world state.
-func (s *SmartContract) DeleteAsset(ctx contractapi.TransactionContextInterface, id string) error {
-	exists, err := s.AssetExists(ctx, id)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return fmt.Errorf("the asset %s does not exist", id)
-	}
-
-	return ctx.GetStub().DelState(id)
-}
-
-// AssetExists returns true when asset with given ID exists in world state
-func (s *SmartContract) AssetExists(ctx contractapi.TransactionContextInterface, id string) (bool, error) {
-	assetJSON, err := ctx.GetStub().GetState(id)
-	if err != nil {
-		return false, fmt.Errorf("failed to read from world state: %v", err)
-	}
-
-	return assetJSON != nil, nil
-}
-
-// TransferAsset updates the owner field of asset with given id in world state, and returns the old owner.
-func (s *SmartContract) TransferAsset(ctx contractapi.TransactionContextInterface, id string, newOwner string) (string, error) {
-	asset, err := s.ReadAsset(ctx, id)
-	if err != nil {
-		return "", err
-	}
-
-	oldOwner := asset.Owner
-	asset.Owner = newOwner
-
-	assetJSON, err := json.Marshal(asset)
-	if err != nil {
-		return "", err
-	}
-
-	err = ctx.GetStub().PutState(id, assetJSON)
-	if err != nil {
-		return "", err
-	}
-
-	return oldOwner, nil
-}
-
-// GetAllAssets returns all assets found in world state
-func (s *SmartContract) GetAllAssets(ctx contractapi.TransactionContextInterface) ([]*Asset, error) {
-	// range query with empty string for startKey and endKey does an
-	// open-ended query of all assets in the chaincode namespace.
-	resultsIterator, err := ctx.GetStub().GetStateByRange("", "")
+	iter, err := ctx.GetStub().GetStateByRange("", "")
 	if err != nil {
 		return nil, err
 	}
-	defer resultsIterator.Close()
+	defer iter.Close()
 
-	var assets []*Asset
-	for resultsIterator.HasNext() {
-		queryResponse, err := resultsIterator.Next()
-		if err != nil {
-			return nil, err
+	var docs []*Document
+
+	for iter.HasNext() {
+		kv, _ := iter.Next()
+
+		if !json.Valid(kv.Value) {
+			continue
 		}
 
-		var asset Asset
-		err = json.Unmarshal(queryResponse.Value, &asset)
-		if err != nil {
-			return nil, err
+		var doc Document
+		json.Unmarshal(kv.Value, &doc)
+
+		if doc.DocumentID != "" {
+			docs = append(docs, &doc)
 		}
-		assets = append(assets, &asset)
 	}
 
-	return assets, nil
+	return docs, nil
+}
+
+// -----------------------------------------------------------------------------
+//  INIT (Required by Fabric)
+// -----------------------------------------------------------------------------
+
+func (s *SmartContract) InitLedger(ctx contractapi.TransactionContextInterface) error {
+	return nil
 }

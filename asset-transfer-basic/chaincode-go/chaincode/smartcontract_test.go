@@ -1,184 +1,308 @@
-package chaincode_test
+package chaincode
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 	"testing"
 
-	"github.com/hyperledger/fabric-chaincode-go/v2/shim"
-	"github.com/hyperledger/fabric-contract-api-go/v2/contractapi"
-	"github.com/hyperledger/fabric-protos-go-apiv2/ledger/queryresult"
-	"github.com/hyperledger/fabric-samples/asset-transfer-basic/chaincode-go/chaincode"
-	"github.com/hyperledger/fabric-samples/asset-transfer-basic/chaincode-go/chaincode/mocks"
 	"github.com/stretchr/testify/require"
+
+	"chaincode/mocks"
+	"github.com/hyperledger/fabric-protos-go-apiv2/ledger/queryresult"
 )
 
-//go:generate counterfeiter -o mocks/transaction.go -fake-name TransactionContext . transactionContext
-type transactionContext interface {
-	contractapi.TransactionContextInterface
+func newMockContext() (*mocks.TransactionContext, *mocks.ChaincodeStub, *mocks.ClientIdentity) {
+	ctx := new(mocks.TransactionContext)
+	stub := new(mocks.ChaincodeStub)
+	ci := new(mocks.ClientIdentity)
+
+	ctx.On("GetStub").Return(stub)
+	ctx.On("GetClientIdentity").Return(ci)
+
+	return ctx, stub, ci
 }
 
-//go:generate counterfeiter -o mocks/chaincodestub.go -fake-name ChaincodeStub . chaincodeStub
-type chaincodeStub interface {
-	shim.ChaincodeStubInterface
+//
+// -----------------------------------------------------------------------------
+//  ISSUE DOCUMENT
+// -----------------------------------------------------------------------------
+//
+
+func TestIssueDocument_Success(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, ci := newMockContext()
+
+	ci.On("GetMSPID").Return("OrgAAMSP", nil)
+	stub.On("GetState", "doc:doc1").Return(nil, nil)
+	stub.On("GetTxTimestamp").Return(mocks.NewMockTimestamp(), nil)
+
+	stub.On("CreateCompositeKey", "doc~student", []string{"sh1", "doc1"}).
+		Return("doc~student~sh1~doc1", nil)
+
+	stub.On("CreateCompositeKey", "doc~org", []string{"OrgAA", "doc1"}).
+		Return("doc~org~OrgAA~doc1", nil)
+
+	stub.On("PutState", "doc:doc1", mock.Anything).Return(nil)
+	stub.On("PutState", "doc~student~sh1~doc1", []byte{0}).Return(nil)
+	stub.On("PutState", "doc~org~OrgAA~doc1", []byte{0}).Return(nil)
+	stub.On("SetEvent", "DocumentIssued", mock.Anything).Return(nil)
+
+	err := contract.IssueDocument(ctx, "doc1", "sh1", "CID123", "HASH123", "marksheet", "metadata")
+	require.NoError(t, err)
 }
 
-//go:generate counterfeiter -o mocks/statequeryiterator.go -fake-name StateQueryIterator . stateQueryIterator
-type stateQueryIterator interface {
-	shim.StateQueryIteratorInterface
+func TestIssueDocument_WrongMSP(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, _, ci := newMockContext()
+
+	ci.On("GetMSPID").Return("OtherMSP", nil)
+
+	err := contract.IssueDocument(ctx, "doc1", "sh1", "CID", "HASH", "type", "meta")
+	require.Error(t, err)
 }
 
-func TestInitLedger(t *testing.T) {
-	chaincodeStub := &mocks.ChaincodeStub{}
-	transactionContext := &mocks.TransactionContext{}
-	transactionContext.GetStubReturns(chaincodeStub)
+func TestIssueDocument_Duplicate(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, ci := newMockContext()
 
-	assetTransfer := chaincode.SmartContract{}
-	err := assetTransfer.InitLedger(transactionContext)
-	require.NoError(t, err)
+	ci.On("GetMSPID").Return("OrgAAMSP", nil)
+	stub.On("GetState", "doc:doc1").Return([]byte("exists"), nil)
 
-	chaincodeStub.PutStateReturns(fmt.Errorf("failed inserting key"))
-	err = assetTransfer.InitLedger(transactionContext)
-	require.EqualError(t, err, "failed to put to world state. failed inserting key")
+	err := contract.IssueDocument(ctx, "doc1", "sh1", "CID", "HASH", "marksheet", "meta")
+	require.Error(t, err)
 }
 
-func TestCreateAsset(t *testing.T) {
-	chaincodeStub := &mocks.ChaincodeStub{}
-	transactionContext := &mocks.TransactionContext{}
-	transactionContext.GetStubReturns(chaincodeStub)
+//
+// -----------------------------------------------------------------------------
+//  VERIFY DOCUMENT
+// -----------------------------------------------------------------------------
+//
 
-	assetTransfer := chaincode.SmartContract{}
-	err := assetTransfer.CreateAsset(transactionContext, "", "", 0, "", 0)
+func TestVerifyDocument_Success(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, ci := newMockContext()
+
+	ci.On("GetMSPID").Return("OrgABMSP", nil)
+
+	doc := Document{
+		DocumentID: "doc1",
+		Status:     "pending",
+	}
+	docBytes, _ := json.Marshal(doc)
+
+	stub.On("GetState", "doc:doc1").Return(docBytes, nil)
+	stub.On("GetTxTimestamp").Return(mocks.NewMockTimestamp(), nil)
+	stub.On("PutState", "doc:doc1", mock.Anything).Return(nil)
+	stub.On("SetEvent", "DocumentVerified", mock.Anything).Return(nil)
+
+	err := contract.VerifyDocument(ctx, "doc1", "verified ok")
 	require.NoError(t, err)
-
-	chaincodeStub.GetStateReturns([]byte{}, nil)
-	err = assetTransfer.CreateAsset(transactionContext, "asset1", "", 0, "", 0)
-	require.EqualError(t, err, "the asset asset1 already exists")
-
-	chaincodeStub.GetStateReturns(nil, fmt.Errorf("unable to retrieve asset"))
-	err = assetTransfer.CreateAsset(transactionContext, "asset1", "", 0, "", 0)
-	require.EqualError(t, err, "failed to read from world state: unable to retrieve asset")
 }
 
-func TestReadAsset(t *testing.T) {
-	chaincodeStub := &mocks.ChaincodeStub{}
-	transactionContext := &mocks.TransactionContext{}
-	transactionContext.GetStubReturns(chaincodeStub)
+func TestVerifyDocument_WrongMSP(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, _, ci := newMockContext()
 
-	expectedAsset := &chaincode.Asset{ID: "asset1"}
-	bytes, err := json.Marshal(expectedAsset)
-	require.NoError(t, err)
+	ci.On("GetMSPID").Return("OrgAAMSP", nil)
 
-	chaincodeStub.GetStateReturns(bytes, nil)
-	assetTransfer := chaincode.SmartContract{}
-	asset, err := assetTransfer.ReadAsset(transactionContext, "")
-	require.NoError(t, err)
-	require.Equal(t, expectedAsset, asset)
-
-	chaincodeStub.GetStateReturns(nil, fmt.Errorf("unable to retrieve asset"))
-	_, err = assetTransfer.ReadAsset(transactionContext, "")
-	require.EqualError(t, err, "failed to read from world state: unable to retrieve asset")
-
-	chaincodeStub.GetStateReturns(nil, nil)
-	asset, err = assetTransfer.ReadAsset(transactionContext, "asset1")
-	require.EqualError(t, err, "the asset asset1 does not exist")
-	require.Nil(t, asset)
+	err := contract.VerifyDocument(ctx, "doc1", "x")
+	require.Error(t, err)
 }
 
-func TestUpdateAsset(t *testing.T) {
-	chaincodeStub := &mocks.ChaincodeStub{}
-	transactionContext := &mocks.TransactionContext{}
-	transactionContext.GetStubReturns(chaincodeStub)
+func TestVerifyDocument_InvalidState(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, ci := newMockContext()
 
-	expectedAsset := &chaincode.Asset{ID: "asset1"}
-	bytes, err := json.Marshal(expectedAsset)
-	require.NoError(t, err)
+	ci.On("GetMSPID").Return("OrgABMSP", nil)
 
-	chaincodeStub.GetStateReturns(bytes, nil)
-	assetTransfer := chaincode.SmartContract{}
-	err = assetTransfer.UpdateAsset(transactionContext, "", "", 0, "", 0)
-	require.NoError(t, err)
+	doc := Document{DocumentID: "doc1", Status: "verified"}
+	b, _ := json.Marshal(doc)
 
-	chaincodeStub.GetStateReturns(nil, nil)
-	err = assetTransfer.UpdateAsset(transactionContext, "asset1", "", 0, "", 0)
-	require.EqualError(t, err, "the asset asset1 does not exist")
+	stub.On("GetState", "doc:doc1").Return(b, nil)
 
-	chaincodeStub.GetStateReturns(nil, fmt.Errorf("unable to retrieve asset"))
-	err = assetTransfer.UpdateAsset(transactionContext, "asset1", "", 0, "", 0)
-	require.EqualError(t, err, "failed to read from world state: unable to retrieve asset")
+	err := contract.VerifyDocument(ctx, "doc1", "x")
+	require.Error(t, err)
 }
 
-func TestDeleteAsset(t *testing.T) {
-	chaincodeStub := &mocks.ChaincodeStub{}
-	transactionContext := &mocks.TransactionContext{}
-	transactionContext.GetStubReturns(chaincodeStub)
+//
+// -----------------------------------------------------------------------------
+//  REVOKE DOCUMENT
+// -----------------------------------------------------------------------------
+//
 
-	asset := &chaincode.Asset{ID: "asset1"}
-	bytes, err := json.Marshal(asset)
+func TestRevokeDocument_Success(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, ci := newMockContext()
+
+	ci.On("GetMSPID").Return("OrgAAMSP", nil)
+
+	doc := Document{DocumentID: "doc1", Status: "verified"}
+	b, _ := json.Marshal(doc)
+
+	stub.On("GetState", "doc:doc1").Return(b, nil)
+	stub.On("PutState", "doc:doc1", mock.Anything).Return(nil)
+	stub.On("SetEvent", "DocumentRevoked", mock.Anything).Return(nil)
+
+	err := contract.RevokeDocument(ctx, "doc1", "fraud detected")
 	require.NoError(t, err)
-
-	chaincodeStub.GetStateReturns(bytes, nil)
-	chaincodeStub.DelStateReturns(nil)
-	assetTransfer := chaincode.SmartContract{}
-	err = assetTransfer.DeleteAsset(transactionContext, "")
-	require.NoError(t, err)
-
-	chaincodeStub.GetStateReturns(nil, nil)
-	err = assetTransfer.DeleteAsset(transactionContext, "asset1")
-	require.EqualError(t, err, "the asset asset1 does not exist")
-
-	chaincodeStub.GetStateReturns(nil, fmt.Errorf("unable to retrieve asset"))
-	err = assetTransfer.DeleteAsset(transactionContext, "")
-	require.EqualError(t, err, "failed to read from world state: unable to retrieve asset")
 }
 
-func TestTransferAsset(t *testing.T) {
-	chaincodeStub := &mocks.ChaincodeStub{}
-	transactionContext := &mocks.TransactionContext{}
-	transactionContext.GetStubReturns(chaincodeStub)
+func TestRevokeDocument_WrongMSP(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, _, ci := newMockContext()
 
-	asset := &chaincode.Asset{ID: "asset1"}
-	bytes, err := json.Marshal(asset)
-	require.NoError(t, err)
+	ci.On("GetMSPID").Return("OrgABMSP", nil)
 
-	chaincodeStub.GetStateReturns(bytes, nil)
-	assetTransfer := chaincode.SmartContract{}
-	_, err = assetTransfer.TransferAsset(transactionContext, "", "")
-	require.NoError(t, err)
-
-	chaincodeStub.GetStateReturns(nil, fmt.Errorf("unable to retrieve asset"))
-	_, err = assetTransfer.TransferAsset(transactionContext, "", "")
-	require.EqualError(t, err, "failed to read from world state: unable to retrieve asset")
+	err := contract.RevokeDocument(ctx, "doc1", "bad")
+	require.Error(t, err)
 }
 
-func TestGetAllAssets(t *testing.T) {
-	asset := &chaincode.Asset{ID: "asset1"}
-	bytes, err := json.Marshal(asset)
+func TestRevokeDocument_AlreadyRevoked(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, ci := newMockContext()
+
+	ci.On("GetMSPID").Return("OrgAAMSP", nil)
+
+	doc := Document{DocumentID: "doc1", Status: "revoked"}
+	b, _ := json.Marshal(doc)
+
+	stub.On("GetState", "doc:doc1").Return(b, nil)
+
+	err := contract.RevokeDocument(ctx, "doc1", "again?")
+	require.Error(t, err)
+}
+
+//
+// -----------------------------------------------------------------------------
+//  GET DOCUMENT
+// -----------------------------------------------------------------------------
+//
+
+func TestGetDocument_Success(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, _ := newMockContext()
+
+	doc := Document{DocumentID: "doc1"}
+	b, _ := json.Marshal(doc)
+
+	stub.On("GetState", "doc:doc1").Return(b, nil)
+
+	out, err := contract.GetDocument(ctx, "doc1")
 	require.NoError(t, err)
+	require.Equal(t, "doc1", out.DocumentID)
+}
 
-	iterator := &mocks.StateQueryIterator{}
-	iterator.HasNextReturnsOnCall(0, true)
-	iterator.HasNextReturnsOnCall(1, false)
-	iterator.NextReturns(&queryresult.KV{Value: bytes}, nil)
+func TestGetDocument_NotFound(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, _ := newMockContext()
 
-	chaincodeStub := &mocks.ChaincodeStub{}
-	transactionContext := &mocks.TransactionContext{}
-	transactionContext.GetStubReturns(chaincodeStub)
+	stub.On("GetState", "doc:doc1").Return(nil, nil)
 
-	chaincodeStub.GetStateByRangeReturns(iterator, nil)
-	assetTransfer := &chaincode.SmartContract{}
-	assets, err := assetTransfer.GetAllAssets(transactionContext)
+	_, err := contract.GetDocument(ctx, "doc1")
+	require.Error(t, err)
+}
+
+//
+// -----------------------------------------------------------------------------
+//  QUERY BY STUDENT
+// -----------------------------------------------------------------------------
+//
+
+func TestQueryDocsByStudent_Success(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, _ := newMockContext()
+
+	iter := new(mocks.StateQueryIterator)
+
+	stub.On("GetStateByPartialCompositeKey", "doc~student", []string{"sh1"}).Return(iter, nil)
+
+	iter.On("HasNext").Return(true).Once()
+	iter.On("HasNext").Return(false).Once()
+
+	kv := &queryresult.KV{Key: "doc~student~sh1~doc1", Value: []byte{0}}
+	iter.On("Next").Return(kv, nil)
+
+	stub.On("SplitCompositeKey", "doc~student~sh1~doc1").Return(
+		"doc~student", []string{"sh1", "doc1"}, nil,
+	)
+
+	doc := Document{DocumentID: "doc1"}
+	b, _ := json.Marshal(doc)
+
+	stub.On("GetState", "doc:doc1").Return(b, nil)
+	iter.On("Close").Return(nil)
+
+	out, err := contract.QueryDocsByStudent(ctx, "sh1")
 	require.NoError(t, err)
-	require.Equal(t, []*chaincode.Asset{asset}, assets)
+	require.Len(t, out, 1)
+	require.Equal(t, "doc1", out[0].DocumentID)
+}
 
-	iterator.HasNextReturns(true)
-	iterator.NextReturns(nil, fmt.Errorf("failed retrieving next item"))
-	assets, err = assetTransfer.GetAllAssets(transactionContext)
-	require.EqualError(t, err, "failed retrieving next item")
-	require.Nil(t, assets)
+func TestQueryDocsByStudent_Error(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, _ := newMockContext()
 
-	chaincodeStub.GetStateByRangeReturns(nil, fmt.Errorf("failed retrieving all assets"))
-	assets, err = assetTransfer.GetAllAssets(transactionContext)
-	require.EqualError(t, err, "failed retrieving all assets")
-	require.Nil(t, assets)
+	iter := new(mocks.StateQueryIterator)
+	stub.On("GetStateByPartialCompositeKey", "doc~student", []string{"sh1"}).Return(iter, nil)
+
+	iter.On("HasNext").Return(true)
+	iter.On("Next").Return(nil, errors.New("boom"))
+
+	_, err := contract.QueryDocsByStudent(ctx, "sh1")
+	require.Error(t, err)
+}
+
+//
+// -----------------------------------------------------------------------------
+//  GET ALL DOCUMENTS
+// -----------------------------------------------------------------------------
+//
+
+func TestGetAllDocuments_Success(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, _ := newMockContext()
+
+	iter := new(mocks.StateQueryIterator)
+
+	doc := Document{DocumentID: "doc1"}
+	b, _ := json.Marshal(doc)
+
+	iter.On("HasNext").Return(true).Once()
+	iter.On("HasNext").Return(false).Once()
+	iter.On("Next").Return(&queryresult.KV{
+		Key:   "doc:doc1",
+		Value: b,
+	}, nil)
+	iter.On("Close").Return(nil)
+
+	stub.On("GetStateByRange", "", "").Return(iter, nil)
+
+	all, err := contract.GetAllDocuments(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	require.Equal(t, "doc1", all[0].DocumentID)
+}
+
+func TestGetAllDocuments_IteratorError(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, _ := newMockContext()
+
+	iter := new(mocks.StateQueryIterator)
+	iter.On("HasNext").Return(true)
+	iter.On("Next").Return(nil, errors.New("boom"))
+
+	stub.On("GetStateByRange", "", "").Return(iter, nil)
+
+	_, err := contract.GetAllDocuments(ctx)
+	require.Error(t, err)
+}
+
+func TestGetAllDocuments_RangeError(t *testing.T) {
+	contract := new(SmartContract)
+	ctx, stub, _ := newMockContext()
+
+	stub.On("GetStateByRange", "", "").Return(nil, errors.New("range fail"))
+
+	_, err := contract.GetAllDocuments(ctx)
+	require.Error(t, err)
 }
