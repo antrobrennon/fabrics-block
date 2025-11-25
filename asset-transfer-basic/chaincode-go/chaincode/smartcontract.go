@@ -74,7 +74,10 @@ func (s *SmartContract) IssueDocument(
 	metadata string,
 ) error {
 
-	msp, _ := s.getMSP(ctx)
+	msp, err := s.getMSP(ctx)
+	if err != nil {
+		return err
+	}
 	if msp != "Org1MSP" {
 		return fmt.Errorf("permission denied: only Org1MSP can issue, got %s", msp)
 	}
@@ -93,7 +96,10 @@ func (s *SmartContract) IssueDocument(
 		return fmt.Errorf("document %s already exists", documentID)
 	}
 
-	ts, _ := s.getTimestamp(ctx)
+	ts, err := s.getTimestamp(ctx)
+	if err != nil {
+		return err
+	}
 
 	doc := Document{
 		DocumentID:  documentID,
@@ -109,8 +115,14 @@ func (s *SmartContract) IssueDocument(
 		Remarks:     metadata,
 	}
 
-	data, _ := json.Marshal(doc)
-	ctx.GetStub().PutState(key, data)
+	data, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+
+	if err := ctx.GetStub().PutState(key, data); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -125,14 +137,16 @@ func (s *SmartContract) VerifyDocument(
 	remarks string,
 ) error {
 
-	msp, _ := s.getMSP(ctx)
+	msp, err := s.getMSP(ctx)
+	if err != nil {
+		return err
+	}
 	if msp != "Org2MSP" {
 		return fmt.Errorf("permission denied: only Org2MSP can verify, got %s", msp)
 	}
 
 	key := s.getStateKey(documentID)
 	data, err := ctx.GetStub().GetState(key)
-
 	if err != nil {
 		return err
 	}
@@ -141,21 +155,34 @@ func (s *SmartContract) VerifyDocument(
 	}
 
 	var doc Document
-	json.Unmarshal(data, &doc)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
 
 	if doc.Status != "pending" {
 		return fmt.Errorf("cannot verify document in state: %s", doc.Status)
 	}
 
-	ts, _ := s.getTimestamp(ctx)
+	ts, err := s.getTimestamp(ctx)
+	if err != nil {
+		return err
+	}
 
 	doc.Status = "verified"
 	doc.VerifierOrg = "Org2MSP"
 	doc.VerifiedAt = ts
 	doc.Remarks = remarks
 
-	newData, _ := json.Marshal(doc)
-	return ctx.GetStub().PutState(key, newData)
+	newData, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+
+	if err := ctx.GetStub().PutState(key, newData); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // -----------------------------------------------------------------------------
@@ -168,14 +195,16 @@ func (s *SmartContract) RevokeDocument(
 	reason string,
 ) error {
 
-	msp, _ := s.getMSP(ctx)
+	msp, err := s.getMSP(ctx)
+	if err != nil {
+		return err
+	}
 	if msp != "Org2MSP" {
 		return fmt.Errorf("permission denied: only Org2MSP can revoke, got %s", msp)
 	}
 
 	key := s.getStateKey(documentID)
 	data, err := ctx.GetStub().GetState(key)
-
 	if err != nil {
 		return err
 	}
@@ -184,7 +213,9 @@ func (s *SmartContract) RevokeDocument(
 	}
 
 	var doc Document
-	json.Unmarshal(data, &doc)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
 
 	if doc.Status == "revoked" {
 		return fmt.Errorf("document %s already revoked", documentID)
@@ -193,8 +224,16 @@ func (s *SmartContract) RevokeDocument(
 	doc.Status = "revoked"
 	doc.Remarks = reason
 
-	newData, _ := json.Marshal(doc)
-	return ctx.GetStub().PutState(key, newData)
+	newData, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+
+	if err := ctx.GetStub().PutState(key, newData); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 // -----------------------------------------------------------------------------
@@ -208,7 +247,6 @@ func (s *SmartContract) GetDocument(
 
 	key := s.getStateKey(documentID)
 	data, err := ctx.GetStub().GetState(key)
-
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +255,9 @@ func (s *SmartContract) GetDocument(
 	}
 
 	var doc Document
-	json.Unmarshal(data, &doc)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
 
 	return &doc, nil
 }
@@ -228,30 +268,29 @@ func (s *SmartContract) GetDocument(
 
 func (s *SmartContract) GetAllDocuments(ctx contractapi.TransactionContextInterface) ([]*Document, error) {
 
-	iter, err := ctx.GetStub().GetStateByRange("", "")
+	resultsIterator, err := ctx.GetStub().GetStateByRange("doc:", "doc;")
 	if err != nil {
 		return nil, err
 	}
-	defer iter.Close()
+	defer resultsIterator.Close()
 
-	var docs []*Document
+	var documents []*Document
 
-	for iter.HasNext() {
-		kv, _ := iter.Next()
-
-		if !json.Valid(kv.Value) {
-			continue
+	for resultsIterator.HasNext() {
+		queryResponse, err := resultsIterator.Next()
+		if err != nil {
+			return nil, err
 		}
 
 		var doc Document
-		json.Unmarshal(kv.Value, &doc)
-
-		if doc.DocumentID != "" {
-			docs = append(docs, &doc)
+		if err := json.Unmarshal(queryResponse.Value, &doc); err != nil {
+			continue
 		}
+
+		documents = append(documents, &doc)
 	}
 
-	return docs, nil
+	return documents, nil
 }
 
 // -----------------------------------------------------------------------------
