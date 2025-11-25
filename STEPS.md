@@ -9,16 +9,18 @@ It allows trusted organizations to **issue, verify, revoke, and query documents*
 ## 🚀 Problem Statement
 
 Traditional document verification systems are:
-- Centralized  
-- Easy to tamper with  
-- Slow to verify  
-- Not transparent  
+
+- Centralized
+- Easy to tamper with
+- Slow to verify
+- Not transparent
 
 This project solves that using **blockchain** to create:
-- 🔒 Tamper-proof records
-- ✅ Transparent verification
-- 👥 Role-based access
-- ♾️ Permanent data history
+
+- 🔒 Tamper-proof records  
+- ✅ Transparent verification  
+- 👥 Role-based access  
+- ♾️ Permanent data history  
 
 ---
 
@@ -32,8 +34,8 @@ This project solves that using **blockchain** to create:
 | **Hyperledger Fabric** | Blockchain network |
 | **Chaincode (Go)** | Smart contract logic |
 
-- **Channel Name:** `mychannel`  
-- **Chaincode Name:** `basic`
+**Channel Name:** `mychannel`  
+**Chaincode Name:** `basic`
 
 ---
 
@@ -62,7 +64,7 @@ This project solves that using **blockchain** to create:
 
 ## 📁 Project Structure
 
-```text
+```
 fabrics-block/
 │
 ├── asset-transfer-basic/
@@ -77,54 +79,73 @@ fabrics-block/
 │   └── organizations/
 │
 └── README.md
-✅ Complete Setup & Execution Steps
-1️⃣ Go to test-network
-bash
-Copy code
+```
+
+---
+
+## ✅ Complete Setup & Execution Steps
+
+### 1️⃣ Go to test-network
+
+```bash
 cd ~/fabrics-block/test-network
-2️⃣ Stop any running network
-bash
-Copy code
+```
+
+### 2️⃣ Stop any running network
+
+```bash
 ./network.sh down
 docker system prune -f
-3️⃣ Start the network & create channel
-bash
-Copy code
+```
+
+### 3️⃣ Start the network & create channel
+
+```bash
 ./network.sh up createChannel -ca
+```
+
 This will:
+- Start Orderer, Org1, and Org2 peers
+- Create channel `mychannel`
+- Join both organizations
 
-Start Orderer, Org1, Org2 peers
+---
 
-Create channel mychannel
+### 4️⃣ Deploy Chaincode
 
-Join both organizations
-
-4️⃣ Deploy Chaincode
-bash
-Copy code
+```bash
 ./network.sh deployCC \
   -ccn basic \
   -ccp ../asset-transfer-basic/chaincode-go \
   -ccl go
-Verify deployment:
+```
 
-bash
-Copy code
+**Verify deployment:**
+```bash
 peer lifecycle chaincode querycommitted -C mychannel
-🧑‍🎓 ORG 1 – ISSUE DOCUMENT
-5️⃣ Switch to Org1
-bash
-Copy code
+```
+
+---
+
+## 🧑‍🎓 ORG 1 – ISSUE DOCUMENT
+
+### 5️⃣ Switch to Org1
+
+```bash
 source setpeer.sh
 echo $CORE_PEER_LOCALMSPID
-You must see:
+```
 
-nginx
-Copy code
+You must see:
+```
 Org1MSP
-6️⃣ Issue a Document (write to blockchain)
-bash
-Copy code
+```
+
+---
+
+### 6️⃣ Issue a Document (Write to Blockchain)
+
+```bash
 peer chaincode invoke \
   -o localhost:7050 \
   --ordererTLSHostnameOverride orderer.example.com \
@@ -137,38 +158,51 @@ peer chaincode invoke \
   --peerAddresses localhost:9051 \
   --tlsRootCertFiles "$PWD/organizations/peerOrganizations/org2.example.com/peers/peer0.org2.example.com/tls/ca.crt" \
   -c "{\"Args\":[\"IssueDocument\",\"DOC1001\",\"hash1\",\"cid1\",\"hash2\",\"Degree Certificate\",\"Issued by Org1\"]}"
-✅ Output:
+```
 
-lua
-Copy code
+✅ Output:
+```
 Chaincode invoke successful. result: status:200
-7️⃣ Query the document
-bash
-Copy code
+```
+
+---
+
+### 7️⃣ Query the Document
+
+```bash
 peer chaincode query \
   -C mychannel \
   -n basic \
   -c "{\"Args\":[\"GetDocument\",\"DOC1001\"]}"
-Status will be:
+```
 
-json
-Copy code
+Status will be:
+```json
 "status": "pending",
 "issuerOrg": "Org1MSP"
-🧑‍⚖ ORG 2 – VERIFY DOCUMENT
-8️⃣ Switch to Org2
-bash
-Copy code
+```
+
+---
+
+## 🧑‍⚖ ORG 2 – VERIFY DOCUMENT
+
+### 8️⃣ Switch to Org2
+
+```bash
 source setpeer2.sh
 echo $CORE_PEER_LOCALMSPID
-You must see:
+```
 
-nginx
-Copy code
+You must see:
+```
 Org2MSP
-9️⃣ Verify the document
-bash
-Copy code
+```
+
+---
+
+### 9️⃣ Verify the Document
+
+```bash
 peer chaincode invoke \
   -o localhost:7050 \
   --ordererTLSHostnameOverride orderer.example.com \
@@ -181,76 +215,68 @@ peer chaincode invoke \
   --peerAddresses localhost:9051 \
   --tlsRootCertFiles "$PWD/organizations/peerOrganizations/org2.example.com/peers/peer0.org2.example.com/tls/ca.crt" \
   -c "{\"Args\":[\"VerifyDocument\",\"DOC1001\",\"Verified by Government Authority\"]}"
-✅ Result:
+```
 
-lua
-Copy code
+✅ Result:
+```
 Chaincode invoke successful. result: status:200
-🔍 Final Verification
-bash
-Copy code
+```
+
+---
+
+## 🔍 Final Verification
+
+```bash
 peer chaincode query \
   -C mychannel \
   -n basic \
   -c "{\"Args\":[\"GetDocument\",\"DOC1001\"]}"
-Final status:
+```
 
-json
-Copy code
+Final status:
+```json
 "status": "verified",
 "issuerOrg": "Org1MSP",
 "verifierOrg": "Org2MSP"
-🎉 Document successfully verified on Blockchain
+```
 
-🧪 Extra Commands
-Get all documents
-bash
-Copy code
+🎉 **Document successfully verified on Blockchain**
+
+---
+
+## 🧪 Extra Commands
+
+### Get all documents
+
+```bash
 peer chaincode query \
   -C mychannel \
   -n basic \
   -c "{\"Args\":[\"GetAllDocuments\"]}"
-Revoke document
-bash
-Copy code
+```
+
+### Revoke document
+
+```bash
 peer chaincode invoke \
   -C mychannel \
   -n basic \
   -c "{\"Args\":[\"RevokeDocument\",\"DOC1001\",\"Invalid / Fake document\"]}"
-🌟 Future Enhancements
-Web Interface for verification
-
-QR Code based scanning
-
-IPFS document storage
-
-Admin dashboard
-
-Mobile app
-
-👨‍💻 Developer
-Name: Sanjay M & Antro Brennon XS
-Project: Blockchain-Based Document Verification System
-Technology: Hyperledger Fabric & Go
-
-yaml
-Copy code
-
-### ✅ Just do this:
-
-1. Create file: `README.md`
-2. Paste all the above text
-3. Save
-
-Done ✅
+```
 
 ---
 
-If you want now, I can also give you:
+## 🌟 Future Enhancements
 
-✅ **Project Abstract**  
-✅ **Architecture Diagram (Image)**  
-✅ **Flowchart**  
-✅ **PPT slide content**
+- Web interface for verification
+- QR code-based scanning
+- IPFS document storage
+- Admin dashboard
+- Mobile application
 
-Just reply: **“Next: Abstract”** or **“Next: Diagram”** 🚀
+---
+
+## 👨‍💻 Developer
+
+**Names:** Sanjay M & Antro Brennon XS  
+**Project:** Blockchain-B
